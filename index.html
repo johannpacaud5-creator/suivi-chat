@@ -265,9 +265,7 @@
       color: transparent;
       flex-shrink: 0;
     }
-    .box-check::after {
-      content: "";
-    }
+    .box-check::after { content: ""; }
     .food-chip.checked {
       border-color: var(--sage);
       background: #e6eee2;
@@ -278,9 +276,7 @@
       border-color: var(--sage);
       color: #ffffff;
     }
-    .food-chip.checked .box-check::after {
-      content: "✓";
-    }
+    .food-chip.checked .box-check::after { content: "✓"; }
     .modal-backdrop {
       position: fixed;
       inset: 0;
@@ -316,11 +312,7 @@
       color: var(--text-main);
       font-size: 15px;
     }
-    .photo-picker-row {
-      display: flex;
-      align-items: center;
-      gap: 12px;
-    }
+    .photo-picker-row { display: flex; align-items: center; gap: 12px; }
     .photo-preview {
       width: 52px;
       height: 52px;
@@ -469,14 +461,14 @@
         <input type="text" id="householdCodeInput" maxlength="24" />
       </div>
       <div class="info-box">
-        <strong>Synchronisation Supabase gratuite :</strong>
+        <strong>Synchronisation JSONBin.io gratuite :</strong>
         <div class="field" style="margin-top:8px;">
-          <label for="sbUrlInput">Supabase URL</label>
-          <input type="text" id="sbUrlInput" placeholder="https://xxxx.supabase.co" />
+          <label for="jbBinIdInput">JSONBin Bin ID</label>
+          <input type="text" id="jbBinIdInput" placeholder="Ex: 6747a1b2e41b4d34e4..." />
         </div>
         <div class="field" style="margin-top:6px;">
-          <label for="sbKeyInput">Supabase clé publique</label>
-          <input type="text" id="sbKeyInput" placeholder="sb_publishable_..." />
+          <label for="jbKeyInput">JSONBin X-Master-Key</label>
+          <input type="text" id="jbKeyInput" placeholder="$2a$10$..." />
         </div>
         <div style="margin-top:8px;display:flex;align-items:center;gap:8px;">
           <button class="btn-sec" id="testSyncBtn" type="button">Tester la connexion</button>
@@ -503,7 +495,7 @@
   </div>
 
   <script>
-    const STORAGE_KEY = "suivi_chat_state_v1";
+    const STORAGE_KEY = "suivi_chat_state_v2";
     const channel = ("BroadcastChannel" in window) ? new BroadcastChannel("suivi_chat_sync") : null;
     let selectedFoodsSet = new Set();
 
@@ -555,8 +547,8 @@
         intervalHours: 5,
         householdCode: "FOYER-1",
         localPhoto: "",
-        sbUrl: "",
-        sbKey: ""
+        jbBinId: "",
+        jbKey: ""
       },
       notesByHousehold: { "FOYER-1": {} },
       notifiedTargetKey: ""
@@ -580,50 +572,58 @@
     function saveState(broadcast = true) {
       try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (e) {}
       if (broadcast && channel) channel.postMessage({ type: "STATE_UPDATED", payload: state });
-      syncToSupabaseIfConfigured();
+      syncToJsonBinIfConfigured();
     }
 
-    function buildSupabaseHeaders(key) {
-      const headers = { "Content-Type": "application/json", "apikey": key };
-      if (key.startsWith("eyJ")) headers["Authorization"] = `Bearer ${key}`;
-      return headers;
+    async function fetchJsonBinRecord(binId, key) {
+      const res = await fetch(`https://api.jsonbin.io/v3/b/${encodeURIComponent(binId)}/latest`, {
+        headers: { "X-Master-Key": key }
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      return (data && typeof data.record === "object" && data.record !== null) ? data.record : {};
     }
 
-    async function syncToSupabaseIfConfigured() {
-      const { sbUrl, sbKey, householdCode, catName, intervalHours } = state.settings;
-      if (!sbUrl || !sbKey) return;
+    async function syncToJsonBinIfConfigured() {
+      const { jbBinId, jbKey, householdCode, catName, intervalHours } = state.settings;
+      if (!jbBinId || !jbKey) return;
       try {
-        await fetch(`${sbUrl.replace(/\/$/, "")}/rest/v1/household_logs`, {
-          method: "POST",
-          headers: { ...buildSupabaseHeaders(sbKey), "Prefer": "resolution=merge-duplicates" },
-          body: JSON.stringify({
-            id: `${householdCode}__${state.selectedDate}`,
-            household_code: householdCode,
-            log_date: state.selectedDate,
-            cat_name: catName,
-            interval_hours: intervalHours,
-            entries: getCurrentDayEntries(),
-            updated_at: new Date().toISOString()
-          })
+        let remoteAll = {};
+        try {
+          remoteAll = await fetchJsonBinRecord(jbBinId, jbKey);
+        } catch (e) {}
+
+        remoteAll[householdCode] = {
+          catName,
+          intervalHours,
+          days: state.notesByHousehold[householdCode] || {},
+          updatedAt: new Date().toISOString()
+        };
+
+        await fetch(`https://api.jsonbin.io/v3/b/${encodeURIComponent(jbBinId)}`, {
+          method: "PUT",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Master-Key": jbKey
+          },
+          body: JSON.stringify(remoteAll)
         });
       } catch (e) {}
     }
 
-    async function pullFromSupabaseIfConfigured() {
-      const { sbUrl, sbKey, householdCode } = state.settings;
-      if (!sbUrl || !sbKey) return;
+    async function pullFromJsonBinIfConfigured() {
+      const { jbBinId, jbKey, householdCode } = state.settings;
+      if (!jbBinId || !jbKey) return;
       try {
-        const url = `${sbUrl.replace(/\/$/, "")}/rest/v1/household_logs?id=eq.${encodeURIComponent(`${householdCode}__${state.selectedDate}`)}&select=*`;
-        const res = await fetch(url, { headers: buildSupabaseHeaders(sbKey) });
-        if (!res.ok) return;
-        const rows = await res.json();
-        if (Array.isArray(rows) && rows[0]) {
-          const row = rows[0];
-          state.settings.catName = row.cat_name || state.settings.catName;
-          state.settings.intervalHours = row.interval_hours || state.settings.intervalHours;
-          if (!state.notesByHousehold[householdCode]) state.notesByHousehold[householdCode] = {};
-          state.notesByHousehold[householdCode][state.selectedDate] = Array.isArray(row.entries) ? row.entries : [];
-          saveState(false);
+        const remoteAll = await fetchJsonBinRecord(jbBinId, jbKey);
+        const householdData = remoteAll[householdCode];
+        if (householdData && typeof householdData === "object") {
+          if (householdData.catName) state.settings.catName = householdData.catName;
+          if (householdData.intervalHours) state.settings.intervalHours = householdData.intervalHours;
+          if (householdData.days && typeof householdData.days === "object") {
+            state.notesByHousehold[householdCode] = householdData.days;
+          }
+          try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (e) {}
           render();
         }
       } catch (e) {}
@@ -680,7 +680,7 @@
       const key = `${state.selectedDate}_${targetTimeStr}`;
       if (state.notifiedTargetKey === key) return;
       state.notifiedTargetKey = key;
-      saveState(false);
+      try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (e) {}
       playAlertChime();
       showToast(`Heure du repas (${targetTimeStr}) pour ${state.settings.catName} !`);
       if ("Notification" in window && Notification.permission === "granted") {
@@ -814,16 +814,16 @@
     document.getElementById("prevDayBtn").addEventListener("click", () => {
       const [y, m, d] = state.selectedDate.split("-").map(Number);
       state.selectedDate = formatLocalDateKey(new Date(y, m - 1, d - 1));
-      saveState(false);
-      pullFromSupabaseIfConfigured();
+      try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (e) {}
+      pullFromJsonBinIfConfigured();
       render();
     });
 
     document.getElementById("nextDayBtn").addEventListener("click", () => {
       const [y, m, d] = state.selectedDate.split("-").map(Number);
       state.selectedDate = formatLocalDateKey(new Date(y, m - 1, d + 1));
-      saveState(false);
-      pullFromSupabaseIfConfigured();
+      try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (e) {}
+      pullFromJsonBinIfConfigured();
       render();
     });
 
@@ -876,8 +876,8 @@
       document.getElementById("catNameInput").value = state.settings.catName || "";
       document.getElementById("intervalInput").value = state.settings.intervalHours || 5;
       document.getElementById("householdCodeInput").value = state.settings.householdCode || "FOYER-1";
-      document.getElementById("sbUrlInput").value = state.settings.sbUrl || "";
-      document.getElementById("sbKeyInput").value = state.settings.sbKey || "";
+      document.getElementById("jbBinIdInput").value = state.settings.jbBinId || "";
+      document.getElementById("jbKeyInput").value = state.settings.jbKey || "";
       document.getElementById("syncStatusText").textContent = "";
       renderPhotoHolders();
       settingsModal.classList.add("open");
@@ -892,7 +892,7 @@
 
     document.getElementById("removePhotoBtn").addEventListener("click", () => {
       state.settings.localPhoto = "";
-      saveState(false);
+      try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (e) {}
       renderPhotoHolders();
       showToast("Photo retirée.");
     });
@@ -925,7 +925,7 @@
       try {
         const compressed = await compressImageToDataURL(file, 200);
         state.settings.localPhoto = compressed;
-        saveState(false);
+        try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (e) {}
         renderPhotoHolders();
         showToast("Photo du chat mise à jour.");
       } catch (err) {
@@ -934,21 +934,19 @@
     });
 
     document.getElementById("testSyncBtn").addEventListener("click", async () => {
-      const url = document.getElementById("sbUrlInput").value.trim().replace(/\/$/, "");
-      const key = document.getElementById("sbKeyInput").value.trim();
+      const binId = document.getElementById("jbBinIdInput").value.trim();
+      const key = document.getElementById("jbKeyInput").value.trim();
       const statusEl = document.getElementById("syncStatusText");
-      if (!url || !key) {
-        statusEl.textContent = "Renseignez URL et clé.";
+      if (!binId || !key) {
+        statusEl.textContent = "Renseignez Bin ID et clé.";
         return;
       }
       statusEl.textContent = "Test...";
       try {
-        const res = await fetch(`${url}/rest/v1/household_logs?select=id&limit=1`, {
-          headers: buildSupabaseHeaders(key)
-        });
-        statusEl.textContent = res.ok ? "Connexion OK !" : `Erreur HTTP ${res.status}`;
+        await fetchJsonBinRecord(binId, key);
+        statusEl.textContent = "Connexion OK !";
       } catch (e) {
-        statusEl.textContent = "Échec réseau / URL invalide.";
+        statusEl.textContent = `Échec (${e.message})`;
       }
     });
 
@@ -959,11 +957,11 @@
       state.settings.catName = newName;
       state.settings.intervalHours = newInterval;
       state.settings.householdCode = newCode;
-      state.settings.sbUrl = document.getElementById("sbUrlInput").value.trim();
-      state.settings.sbKey = document.getElementById("sbKeyInput").value.trim();
+      state.settings.jbBinId = document.getElementById("jbBinIdInput").value.trim();
+      state.settings.jbKey = document.getElementById("jbKeyInput").value.trim();
       if (!state.notesByHousehold[newCode]) state.notesByHousehold[newCode] = {};
       saveState(true);
-      pullFromSupabaseIfConfigured();
+      pullFromJsonBinIfConfigured();
       settingsModal.classList.remove("open");
       render();
       showToast("Paramètres enregistrés.");
@@ -979,11 +977,11 @@
 
     loadState();
     render();
-    pullFromSupabaseIfConfigured();
+    pullFromJsonBinIfConfigured();
     setInterval(() => {
       render();
-      pullFromSupabaseIfConfigured();
-    }, 30000);
+      pullFromJsonBinIfConfigured();
+    }, 15000);
   </script>
 </body>
 </html>
